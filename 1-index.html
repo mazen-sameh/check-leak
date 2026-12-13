@@ -1,0 +1,134 @@
+<!doctype html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+<title>Check Leak — محلل إشارة التسريب</title>
+<meta name="description" content="محلل إشارة صوتية للتسريب: مؤشر نسبي، نطاقات تردد، وسجل مواضع بمنحنى." />
+<meta name="theme-color" content="#070d18" />
+<link rel="manifest" href="./manifest.webmanifest" />
+<link rel="icon" href="./icon-192.png" />
+<link rel="apple-touch-icon" href="./icon-192.png" />
+<link rel="stylesheet" href="./styles.css" />
+</head>
+<body>
+
+<header class="top">
+  <div class="brand">
+    <img class="logo" src="./icon-192.png" alt="" width="36" height="36" />
+    <div class="brandText">
+      <h1>Check Leak</h1>
+      <p>محلل إشارة صوتية للتسريب</p>
+    </div>
+  </div>
+  <button id="btnShow" class="btn ghost small" type="button">وضع العرض</button>
+</header>
+
+<main>
+
+  <div id="alerts" class="alerts"></div>
+
+  <section class="card">
+    <div class="row between wrap gap">
+      <button id="btnStart" class="btn primary" type="button">ابدأ الاستماع</button>
+      <span class="chip" id="chipState">متوقف</span>
+    </div>
+    <p class="hint">وصّل الكابل في مدخل المايك (جاك 3.5mm، أو محول USB-C لو الموبايل مفيهوش جاك). لو الموبايل مش شايف الكابل: اقفل أي تطبيق تاني بيستخدم المايك، وافتح الصفحة والكابل متوصل.</p>
+  </section>
+
+  <section class="card measure">
+    <div class="indexHead">
+      <div class="indexValue"><span id="indexValue">—</span></div>
+      <div class="indexUnit">
+        <div class="label">مؤشر نسبي</div>
+        <div class="en">relative index 0–100</div>
+      </div>
+    </div>
+    <div class="bar"><div class="barFill" id="indexFill"></div></div>
+    <div class="readouts">
+      <div><span class="k">dBFS</span><b id="valDbfs" dir="ltr">—</b></div>
+      <div><span class="k">فوق الأرضية</span><b id="valAbove" dir="ltr">—</b></div>
+      <div><span class="k">Peak</span><b id="valPeak" dir="ltr">—</b></div>
+    </div>
+    <p class="hint tiny">المؤشر نسبي: بيقول الإشارة أعلى من أرضية الضوضاء اللي سجلتها بكام dB. مش نسبة تسريب، ومش معايرة بالضغط ولا بالمسافة.</p>
+  </section>
+
+  <section class="card">
+    <h2>نطاقات التردد <span class="en">bands</span></h2>
+    <div class="bands" id="bandsList"></div>
+    <div class="mains">
+      <span class="k">50 Hz <span class="en">mains hum</span></span>
+      <div class="miniBar"><div class="miniFill" id="mainsFill"></div></div>
+      <b id="mainsVal" dir="ltr">—</b>
+    </div>
+    <p class="hint tiny">الشرطة عند 50 هرتز دي ضجيج كهرباء الشبكة. لو اللي طالع عندها بس، يبقى مش تسريب.</p>
+  </section>
+
+  <section class="card">
+    <h2>الطيف <span class="en">spectrum</span></h2>
+    <canvas id="specCanvas" class="spec" height="180"></canvas>
+    <p class="hint tiny">المحور الأفقي تردد حتى 2500 Hz، والرأسي مستوى كل تردد. النطاقات الخمسة مظللة، والخط الأحمر عند 50 Hz.</p>
+  </section>
+
+  <section class="card">
+    <h2>أرضية الضوضاء <span class="en">noise floor</span></h2>
+    <div class="row wrap gap">
+      <button id="btnFloor" class="btn" type="button" disabled>التقط الأرضية (3 ثوان)</button>
+      <button id="btnDrift" class="btn" type="button" disabled>افحص الانزياح (3 ثوان)</button>
+    </div>
+    <div class="kv" id="floorOut"><span class="muted">لسه ما اتسجلتش أرضية.</span></div>
+    <div id="driftOut"></div>
+    <p class="hint tiny">سجّل الأرضية والحساس بعيد عن أي تسريب، في نفس المكان اللي هتقيس فيه. بعد كده أي رقم مقاس بالنسبة للأرضية دي.</p>
+  </section>
+
+  <section class="card">
+    <h2>سجل المواضع <span class="en">position log</span></h2>
+    <div class="row gap wrap">
+      <label class="field">
+        <span class="fieldLabel">المسافة</span>
+        <input id="posInput" type="number" inputmode="decimal" step="1" min="0" placeholder="مثال: 120" />
+        <span class="unit">cm</span>
+      </label>
+      <button id="btnLog" class="btn primary" type="button" disabled>سجّل (3 ثوان)</button>
+    </div>
+    <div id="logTable" class="tableWrap"></div>
+    <div id="fitOut" class="fit"></div>
+    <canvas id="plotCanvas" class="plot" height="300"></canvas>
+    <div class="row wrap gap">
+      <button id="btnCsv" class="btn small" type="button">تصدير CSV</button>
+      <button id="btnPng" class="btn small" type="button">تصدير صورة PNG</button>
+      <button id="btnClear" class="btn small danger" type="button">مسح السجل</button>
+    </div>
+    <p class="hint tiny">سجّل على مسافات متساوية تقريبًا حوالين المكان اللي بتشك فيه، وسجّل نفس المسافة أكتر من مرة لو تحب. كل تسجيل 3 ثوان والبرنامج بياخد الوسيط (median).</p>
+  </section>
+
+  <details class="card">
+    <summary>إعدادات الصوت والتشخيص <span class="en">audio diagnostics</span></summary>
+    <div id="diagOut" class="kv"></div>
+    <p class="hint tiny">لو echoCancellation أو noiseSuppression أو autoGainControl ظهرت true، يبقى الموبايل بيعالج الصوت وده بيغيّر الأرقام. الـautoGainControl خصوصًا بيخلي المستوى يتغيّر لوحده، وده اللي فحص الانزياح بيكشفه.</p>
+  </details>
+
+  <section class="card hidden" id="selftestCard">
+    <h2>اختبار ذاتي <span class="en">self-test</span></h2>
+    <p class="hint tiny">بيولّد نغمة معروفة التردد والسعة جوه المتصفح ويمشيها على نفس مسار التحليل، ويقارن النتيجة بالمتوقع. مفيش مايك مستخدم في الاختبار ده.</p>
+    <button id="btnSelfTest" class="btn" type="button">شغّل الاختبار</button>
+    <div id="selfTestOut" class="tableWrap"></div>
+  </section>
+
+  <footer class="foot">
+    <p>Check Leak — أداة قياس نسبية. مفيش معايرة مطلقة، ومفيش رقم تسريب. القرار النهائي للفني.</p>
+  </footer>
+</main>
+
+<div id="showMode" class="show hidden">
+  <div class="showIndex"><span id="showIndex">0</span></div>
+  <div class="showLabel">مؤشر نسبي · relative index</div>
+  <div class="showBar"><div id="showFill"></div></div>
+  <div class="showDb"><span id="showDb" dir="ltr">—</span> dBFS</div>
+  <div class="showBands" id="showBands"></div>
+  <button id="btnExitShow" class="showExit" type="button">خروج</button>
+</div>
+
+<script type="module" src="./app.js"></script>
+</body>
+</html>
