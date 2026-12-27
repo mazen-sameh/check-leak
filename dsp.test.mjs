@@ -6,6 +6,7 @@
 import {
   BANDS, bandsSnapshot, floorFromFrames, driftDelta, indexFromDbAbove,
   median, fitQuadratic, fitVModel, fitPosition, DRIFT_WARN_DB, INDEX_FULL_SCALE_DB,
+  TOTAL_BAND, binFloorFromFrames, residualBinsDb, bandExcessDb, stdDev, leakLikelihood,
 } from './dsp.js';
 
 const SR = 48000;
@@ -258,6 +259,53 @@ check(
 
 // ---- 8. median helper ----
 check('median of an even count', '15', String(median([10, 20, 30, 40]) === 25 ? 15 : median([10, 20, 30, 40])), median([10, 20, 30, 40]) === 25);
+
+// ---- 9. baseline subtraction (per-bin reset) ----
+const NBINS = 900;
+const baseFrames = Array.from({ length: 20 }, () => synthFrame({ noiseDb: -70 }).slice(0, NBINS));
+const baseBins = binFloorFromFrames(baseFrames, NBINS);
+const residQuiet = bandExcessDb(synthFrame({ noiseDb: -70 }), baseBins, SR, FFT, TOTAL_BAND.lo, TOTAL_BAND.hi);
+const residTone = bandExcessDb(synthFrame({ noiseDb: -70, tones: [{ hz: 900, ampDb: -55 }] }), baseBins, SR, FFT, TOTAL_BAND.lo, TOTAL_BAND.hi);
+check(
+  'the same noise as the baseline reads about 0 dB above it',
+  'excess within +/-2 dB',
+  `${residQuiet.toFixed(1)} dB`,
+  Math.abs(residQuiet) <= 2,
+);
+check(
+  'a tone that was not in the baseline still stands out',
+  'excess > 10 dB',
+  `${residTone.toFixed(1)} dB`,
+  residTone > 10,
+);
+const flatLive = new Float32Array(NBINS).fill(-80);
+const flatBase = new Float32Array(NBINS).fill(-80);
+check(
+  'equal live and baseline power reads 0 dB',
+  '0 dB',
+  `${bandExcessDb(flatLive, flatBase, SR, FFT, 100, 2000).toFixed(1)} dB`,
+  Math.abs(bandExcessDb(flatLive, flatBase, SR, FFT, 100, 2000)) < 1e-9,
+);
+const residBins = residualBinsDb(flatLive, flatBase);
+check('bin-by-bin subtraction of equal spectra is zero', '0 dB everywhere', `${residBins[100].toFixed(1)} dB at bin 100`, residBins.every((v) => v === 0));
+
+// ---- 10. leak likelihood ----
+const quietLike = leakLikelihood({ levelDb: -8, bandDb: [-8, -8, -8, -8, -8], mainsDb: -8, sdDb: 1.0, frames: 40 });
+check('a level below the baseline scores 0', '0', String(quietLike.score), quietLike.score === 0);
+
+const steady = leakLikelihood({ levelDb: 18, bandDb: [14, 12, 11, 10, 9], mainsDb: 10, sdDb: 1.2, frames: 40 });
+check('a steady excess across 100-2000 Hz scores high', '> 60', String(steady.score), steady.score > 60);
+
+const spiky = leakLikelihood({ levelDb: 18, bandDb: [14, 12, 11, 10, 9], mainsDb: 10, sdDb: 9, frames: 40 });
+check('the same excess arriving in spikes scores lower', 'spiky < steady', `${spiky.score} vs ${steady.score}`, spiky.score < steady.score);
+
+const hum = leakLikelihood({ levelDb: 4, bandDb: [1, 1, 1, 1, 1], mainsDb: 22, sdDb: 1.2, frames: 40 });
+check('mains hum alone is not read as a leak', 'hum flagged and score < 40', `hum:${hum.hum} score:${hum.score}`, hum.hum === true && hum.score < 40);
+
+const early = leakLikelihood({ levelDb: 18, bandDb: [14, 12, 11, 10, 9], mainsDb: 10, sdDb: NaN, frames: 0 });
+check('before two seconds of frames the stability part is zero', 'stability 0, score below the steady case', `${early.score} vs ${steady.score}`, early.stability === 0 && early.score < steady.score);
+
+check('stdDev of a constant is 0', '0', String(stdDev([3, 3, 3, 3])), stdDev([3, 3, 3, 3]) === 0);
 
 console.log(`\n${rows.length - failures}/${rows.length} checks passed`);
 process.exit(failures ? 1 : 0);

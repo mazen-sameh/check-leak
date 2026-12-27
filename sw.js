@@ -1,5 +1,5 @@
 // sw.js — offline shell for Check Leak.
-const CACHE = 'check-leak-v1';
+const CACHE = 'check-leak-v2';
 const ASSETS = [
   './',
   './index.html',

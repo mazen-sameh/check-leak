@@ -3,14 +3,18 @@
 // extremum, CSV/PNG export, and a fullscreen show mode.
 
 import {
-  BANDS, TOTAL_BAND, INDEX_FULL_SCALE_DB, DRIFT_WARN_DB,
+  BANDS, TOTAL_BAND, MAINS_BAND, INDEX_FULL_SCALE_DB, DRIFT_WARN_DB,
   bandsSnapshot, floorFromFrames, driftDelta, indexFromDbAbove, median, fitPosition,
+  binFloorFromFrames, residualBinsDb, bandExcessDb, stdDev, leakLikelihood,
+  LEAK_WINDOW_MS, LEAK_STABLE_SD_DB, LEAK_BAND_MIN_DB,
 } from './dsp.js';
 
 const $ = (id) => document.getElementById(id);
 const STORE_KEY = 'checkleak.v1';
 const CAPTURE_MS = 3000;
 const FFT_SIZE = 16384;
+const MAX_HZ = 2500; // right edge of the spectrum display
+const RESID_TOP_DB = 24; // residual spectrum axis: +24 dB above baseline at the top
 
 const state = {
   ctx: null,
@@ -32,6 +36,11 @@ const state = {
   lastDom: 0,
   showMode: false,
   fit: null,
+  maxBin: 0,        // highest FFT bin the display and the baseline use
+  window: [],       // rolling frames for the stability signal: {t, total, mains, bands[]}
+  leak: null,       // last leak-likelihood result
+  specMode: 'raw',  // 'raw' or 'diff' (live minus baseline)
+  smooth: null,     // display-only smoothing for the subtracted spectrum
 };
 
 // ---------------------------------------------------------------- helpers
@@ -69,7 +78,14 @@ function loadStore() {
     if (Array.isArray(data.log)) {
       state.log = data.log.filter((e) => Number.isFinite(e.posCm) && Number.isFinite(e.levelDb));
     }
-    if (data.floor && Number.isFinite(data.floor.totalDb)) state.floor = data.floor;
+    // A floor saved by an older version has no per-bin baseline, and without it there is
+    // no subtraction and no leak estimate. Drop it and ask for a fresh reset instead of
+    // keeping a baseline that half the app cannot use.
+    if (data.floor && Number.isFinite(data.floor.totalDb) && Array.isArray(data.floor.binDb) && data.floor.binDb.length) {
+      state.floor = data.floor;
+      state.floor.binDb = Float32Array.from(data.floor.binDb);
+      state.specMode = 'diff';
+    }
   } catch (err) {
     console.warn('could not read saved log', err);
   }
@@ -77,7 +93,10 @@ function loadStore() {
 
 function saveStore() {
   try {
-    localStorage.setItem(STORE_KEY, JSON.stringify({ log: state.log, floor: state.floor, savedAt: Date.now() }));
+    const floor = state.floor
+      ? { ...state.floor, binDb: Array.from(state.floor.binDb || [], (v) => Math.round(v * 10) / 10) }
+      : null;
+    localStorage.setItem(STORE_KEY, JSON.stringify({ log: state.log, floor, savedAt: Date.now() }));
   } catch (err) {
     console.warn('could not save log', err);
   }
@@ -124,6 +143,12 @@ async function startAudio() {
     state.analyser = analyser;
     state.fftSize = analyser.fftSize;
     state.freqDb = new Float32Array(analyser.frequencyBinCount);
+    state.maxBin = Math.min(
+      analyser.frequencyBinCount - 1,
+      Math.floor(MAX_HZ / (state.sampleRate / state.fftSize)),
+    );
+    state.smooth = new Float32Array(state.maxBin + 1);
+    state.window = [];
 
     source.connect(analyser);
     // Silent sink so the graph is pulled and the analyser keeps updating,
@@ -139,6 +164,7 @@ async function startAudio() {
     setChip('بيسمع', 'live');
     ['btnFloor', 'btnLog'].forEach((id) => { $(id).disabled = false; });
     if (state.floor) $('btnDrift').disabled = false;
+    $('btnClearFloor').disabled = !state.floor;
 
     audioAlerts();
     renderDiagnostics();
@@ -167,11 +193,14 @@ function stopAudio() {
   state.analyser = null;
   state.track = null;
   state.live = null;
+  state.window = [];
+  state.leak = null;
   const btn = $('btnStart');
   btn.textContent = 'ابدأ الاستماع';
   btn.classList.add('primary');
   setChip('متوقف');
   ['btnFloor', 'btnDrift', 'btnLog'].forEach((id) => { $(id).disabled = true; });
+  $('btnClearFloor').disabled = !state.floor;
   renderLive(true);
   drawSpectrum();
 }
@@ -206,7 +235,33 @@ function loop() {
   state.analyser.getFloatFrequencyData(state.freqDb);
   const snap = bandsSnapshot(state.freqDb, state.sampleRate, state.fftSize);
   state.live = snap;
-  if (state.capturing) state.capturing.frames.push(snap);
+
+  // Frame-by-frame residual against the stored baseline, kept for the last couple of
+  // seconds. The stability signal has to come from the frames themselves, not from an
+  // average of what the display happens to show.
+  const base = state.floor && state.floor.binDb;
+  if (base && base.length) {
+    const now = performance.now();
+    state.window.push({
+      t: now,
+      total: bandExcessDb(state.freqDb, base, state.sampleRate, state.fftSize, TOTAL_BAND.lo, TOTAL_BAND.hi),
+      mains: bandExcessDb(state.freqDb, base, state.sampleRate, state.fftSize, MAINS_BAND.lo, MAINS_BAND.hi),
+      bands: BANDS.map((b) => bandExcessDb(state.freqDb, base, state.sampleRate, state.fftSize, b.lo, b.hi)),
+    });
+    while (state.window.length && now - state.window[0].t > LEAK_WINDOW_MS) state.window.shift();
+  } else if (state.window.length) {
+    state.window = [];
+  }
+
+  if (state.capturing) {
+    state.capturing.frames.push(snap);
+    if (state.capturing.kind === 'floor' && state.maxBin) {
+      // Every other frame is plenty for a median, and it keeps the copies small.
+      if (state.capturing.frames.length % 2 === 0 && state.capturing.bins.length < 140) {
+        state.capturing.bins.push(state.freqDb.slice(0, state.maxBin + 1));
+      }
+    }
+  }
   renderLive();
   drawSpectrum();
   requestAnimationFrame(loop);
@@ -234,7 +289,69 @@ function renderLive(force) {
   $('valPeak').textContent = live && Number.isFinite(live.peak.db) ? Math.round(live.peak.hz) + ' Hz' : '—';
 
   renderBands(live);
+  renderLeak();
   if (state.showMode) renderShow(live, idx, db);
+}
+
+// ---------------------------------------------------------------- leak likelihood
+// 0-100 from three signals: level above the baseline, a steady excess across 100-2000 Hz,
+// and how steady that excess is over the last two seconds. Shown with its parts so the
+// number can be argued with instead of believed.
+function renderLeak() {
+  const host = $('leakWhy');
+  const valueEl = $('leakValue');
+  const hasBase = !!(state.floor && state.floor.binDb && state.floor.binDb.length);
+
+  if (!hasBase) {
+    state.leak = null;
+    valueEl.textContent = '—';
+    valueEl.style.color = '';
+    $('leakFill').style.width = '0%';
+    host.replaceChildren(el('span', 'muted', 'محتاج ريست الأول: قف في مكان هادي واضغط «ريست». النسبة بتتحسب بالنسبة للأرضية اللي بتسجلها، فمفيش أرضية معناها مفيش رقم.'));
+    return;
+  }
+
+  const win = state.window;
+  const totals = win.map((f) => f.total);
+  const levelDb = median(totals);
+  const bandDb = BANDS.map((_, i) => median(win.map((f) => f.bands[i])));
+  const mainsDb = median(win.map((f) => f.mains));
+  const sdDb = stdDev(totals.filter((v) => Number.isFinite(v)));
+  const res = leakLikelihood({ levelDb, bandDb, mainsDb, sdDb, frames: win.length });
+  state.leak = res;
+
+  valueEl.textContent = String(res.score);
+  valueEl.style.color = res.score < 25 ? '#38d97a' : res.score < 60 ? '#ffd166' : '#ff8f9b';
+  $('leakFill').style.width = res.score + '%';
+
+  host.replaceChildren();
+  const line = (k, v) => {
+    const row = el('div', 'line');
+    row.appendChild(el('span', '', k));
+    const b = el('b', '', v);
+    b.dir = 'ltr';
+    row.appendChild(b);
+    host.appendChild(row);
+  };
+  line(
+    'فرق المستوى عن الأرضية',
+    Number.isFinite(res.aboveDb) ? (res.aboveDb >= 0 ? '+' : '') + res.aboveDb.toFixed(1) + ' dB' : '—',
+  );
+  line(
+    'مكوّن 100–2000 Hz',
+    Number.isFinite(res.medBandDb)
+      ? (res.medBandDb >= 0 ? '+' : '') + res.medBandDb.toFixed(1) + ' dB فوق الأرضية'
+      : 'مفيش فرق واضح',
+  );
+  line(
+    'الثبات (آخر ثانيتين)',
+    win.length < 5 || !Number.isFinite(res.sdDb)
+      ? 'لسه بيجمع قراءات'
+      : '±' + res.sdDb.toFixed(1) + ' dB — ' + (res.sdDb <= LEAK_STABLE_SD_DB ? 'مستقر' : 'متقطع'),
+  );
+  if (res.hum) {
+    host.appendChild(el('div', 'leakNote', 'أغلب اللي طالع عند 50 Hz (ضجيج كهرباء الشبكة) مش في النطاقات — فالنسبة اتخفّضت.'));
+  }
 }
 
 function bandFill(value, scale) {
@@ -303,9 +420,11 @@ function drawSpectrum() {
   g.fillStyle = '#08111d';
   g.fillRect(0, 0, w, h);
 
-  const maxHz = 2500;
+  const diff = state.specMode === 'diff' && state.floor && state.floor.binDb && state.floor.binDb.length;
+  const maxHz = MAX_HZ;
   const x = (hz) => (hz / maxHz) * w;
-  const dbTop = -10, dbBottom = -110;
+  const dbTop = diff ? RESID_TOP_DB : -10;
+  const dbBottom = diff ? -RESID_TOP_DB : -110;
   const y = (db) => {
     const t = (dbTop - db) / (dbTop - dbBottom);
     return Math.max(0, Math.min(h, t * h));
@@ -320,6 +439,7 @@ function drawSpectrum() {
     g.moveTo(x(b.lo), 0); g.lineTo(x(b.lo), h);
     g.stroke();
   }
+
   // 50 Hz mains marker
   g.strokeStyle = 'rgba(255,77,94,0.75)';
   g.setLineDash([4, 3]);
@@ -331,6 +451,19 @@ function drawSpectrum() {
   g.font = '10px ui-monospace, Menlo, monospace';
   g.fillText('50 Hz', x(50) + 3, 11);
 
+  if (diff) {
+    // The baseline line: anything sitting on it was already there at reset time.
+    g.strokeStyle = 'rgba(143,166,196,0.55)';
+    g.setLineDash([6, 4]);
+    g.beginPath();
+    g.moveTo(0, y(0)); g.lineTo(w, y(0));
+    g.stroke();
+    g.setLineDash([]);
+    g.fillStyle = 'rgba(143,166,196,0.85)';
+    g.fillText('0 dB = baseline', 4, Math.min(h - 4, y(0) + 12));
+    g.fillText('+' + dbTop + ' dB', 4, 12);
+  }
+
   if (!state.live || !state.freqDb) {
     g.fillStyle = 'rgba(143,166,196,0.8)';
     g.font = '12px system-ui, sans-serif';
@@ -340,24 +473,46 @@ function drawSpectrum() {
 
   const bin = state.sampleRate / state.fftSize;
   const maxBin = Math.min(state.freqDb.length - 1, Math.floor(maxHz / bin));
-  g.beginPath();
-  for (let k = 1; k <= maxBin; k++) {
-    const px = x(k * bin);
-    const py = y(state.freqDb[k]);
-    if (k === 1) g.moveTo(px, py); else g.lineTo(px, py);
-  }
-  g.strokeStyle = 'rgba(79,156,255,0.95)';
-  g.lineWidth = 1;
-  g.stroke();
 
-  // peak marker
-  if (Number.isFinite(state.live.peak.db)) {
-    g.strokeStyle = 'rgba(255,209,102,0.9)';
+  if (diff) {
+    // Live minus baseline, per bin, with a light display-only smoothing so the line can
+    // be read; the numbers the app reports come from the unsmoothed frames.
+    const resid = residualBinsDb(state.freqDb, state.floor.binDb);
+    if (!state.smooth || state.smooth.length !== resid.length) state.smooth = new Float32Array(resid.length);
+    const a = 0.25;
+    for (let k = 1; k < resid.length; k++) {
+      state.smooth[k] += a * (resid[k] - state.smooth[k]);
+    }
     g.beginPath();
-    g.moveTo(x(state.live.peak.hz), y(state.live.peak.db) - 5);
-    g.lineTo(x(state.live.peak.hz), h);
+    for (let k = 1; k < resid.length; k++) {
+      const px = x(k * bin);
+      const py = y(Math.max(dbBottom, Math.min(dbTop, state.smooth[k])));
+      if (k === 1) g.moveTo(px, py); else g.lineTo(px, py);
+    }
+    g.strokeStyle = 'rgba(79,156,255,0.95)';
+    g.lineWidth = 1.2;
     g.stroke();
+  } else {
+    g.beginPath();
+    for (let k = 1; k <= maxBin; k++) {
+      const px = x(k * bin);
+      const py = y(state.freqDb[k]);
+      if (k === 1) g.moveTo(px, py); else g.lineTo(px, py);
+    }
+    g.strokeStyle = 'rgba(79,156,255,0.95)';
+    g.lineWidth = 1;
+    g.stroke();
+
+    // peak marker
+    if (Number.isFinite(state.live.peak.db)) {
+      g.strokeStyle = 'rgba(255,209,102,0.9)';
+      g.beginPath();
+      g.moveTo(x(state.live.peak.hz), y(state.live.peak.db) - 5);
+      g.lineTo(x(state.live.peak.hz), h);
+      g.stroke();
+    }
   }
+
   g.fillStyle = 'rgba(143,166,196,0.85)';
   g.font = '10px ui-monospace, Menlo, monospace';
   for (const hz of [500, 1000, 1500, 2000]) {
@@ -365,11 +520,34 @@ function drawSpectrum() {
   }
 }
 
+// ---------------------------------------------------------------- spectrum mode
+
+function setSpecModeButtons() {
+  const raw = $('btnSpecRaw');
+  const diffBtn = $('btnSpecDiff');
+  if (!raw || !diffBtn) return;
+  const hasBase = !!(state.floor && state.floor.binDb);
+  const mode = state.specMode === 'diff' && hasBase ? 'diff' : 'raw';
+  raw.classList.toggle('on', mode === 'raw');
+  diffBtn.classList.toggle('on', mode === 'diff');
+  $('specHint').textContent = mode === 'diff'
+    ? 'ده الطيف بعد خصم الأرضية: أي حاجة ثابتة في المكان بتنزل عند خط الصفر، واللي بيطلع فوقه هو اللي اتغيّر. المحور الرأسي من ‎−24 لـ ‎+24 dB فوق الأرضية.'
+    : 'المحور الأفقي تردد حتى 2500 Hz، والرأسي مستوى كل تردد. النطاقات الخمسة مظللة، والخط الأحمر عند 50 Hz.';
+}
+
+function setSpecMode(mode) {
+  const hasBase = !!(state.floor && state.floor.binDb);
+  if (mode === 'diff' && !hasBase) return;
+  state.specMode = mode;
+  setSpecModeButtons();
+  drawSpectrum();
+}
+
 // ---------------------------------------------------------------- capture
 
 function startCapture(kind) {
   return new Promise((resolve) => {
-    const cap = { kind, frames: [], startedAt: performance.now() };
+    const cap = { kind, frames: [], bins: [], startedAt: performance.now() };
     state.capturing = cap;
     setChip(kind === 'floor' ? 'تسجيل الأرضية…' : 'تسجيل المستوى…', 'rec');
     setBusy(true);
@@ -377,22 +555,23 @@ function startCapture(kind) {
       state.capturing = null;
       setBusy(false);
       setChip('بيسمع', 'live');
-      resolve(cap.frames);
+      resolve(cap);
     }, CAPTURE_MS);
   });
 }
 
 function setBusy(busy) {
-  for (const id of ['btnFloor', 'btnDrift', 'btnLog']) {
+  for (const id of ['btnFloor', 'btnDrift', 'btnLog', 'btnClearFloor']) {
     const b = $(id);
     if (!b) continue;
     if (busy) { b.dataset.wasDisabled = b.disabled ? '1' : ''; b.disabled = true; }
-    else if (b.dataset.wasDisabled !== '1') b.disabled = !state.running;
+    else if (b.dataset.wasDisabled !== '1') b.disabled = id === 'btnClearFloor' ? !state.floor : !state.running;
   }
 }
 
 async function captureFloor() {
-  const frames = await startCapture('floor');
+  const cap = await startCapture('floor');
+  const frames = cap.frames;
   const f = floorFromFrames(frames);
   if (!f) {
     alertBox('bad', 'مفيش قراءات أثناء التسجيل. اتأكد إن الصفحة شغالة والمايك بيسمع.');
@@ -401,18 +580,42 @@ async function captureFloor() {
   f.at = Date.now();
   f.sampleRate = state.sampleRate;
   f.fftSize = state.fftSize;
+  f.binDb = cap.bins.length ? binFloorFromFrames(cap.bins, cap.bins[0].length) : null;
+  f.binCount = f.binDb ? f.binDb.length : 0;
   return f;
 }
 
 async function onFloor() {
   const f = await captureFloor();
   if (!f) return;
+  if (!f.binDb) {
+    alertBox('bad', 'التسجيل ما جابش طيف كامل، فمش هنقدر نخصم الأرضية. جرّب الريست تاني.');
+    return;
+  }
   state.floor = f;
   state.drift = null;
+  state.window = [];
+  state.smooth = new Float32Array(f.binDb.length);
+  state.specMode = 'diff';
   saveStore();
   renderFloor();
   renderLive(true);
-  $('btnDrift').disabled = false;
+  drawSpectrum();
+}
+
+function onClearFloor() {
+  if (!state.floor) return;
+  if (!confirm('تمسح الأرضية المسجلة؟ بعد كده مفيش خصم ومفيش نسبة احتمالية لحد ما تعمل ريست تاني.')) return;
+  state.floor = null;
+  state.drift = null;
+  state.window = [];
+  state.leak = null;
+  state.smooth = null;
+  state.specMode = 'raw';
+  saveStore();
+  renderFloor();
+  renderLive(true);
+  drawSpectrum();
 }
 
 async function onDrift() {
@@ -428,11 +631,26 @@ async function onDrift() {
 function renderFloor() {
   const out = $('floorOut');
   out.replaceChildren();
+
+  const chip = $('floorChip');
+  if (state.floor) {
+    chip.textContent = 'الأرضية مسجلة ✓';
+    chip.className = 'chip live';
+  } else {
+    chip.textContent = 'مفيش أرضية';
+    chip.className = 'chip';
+  }
+  $('btnClearFloor').disabled = !state.floor;
+  $('btnDrift').disabled = !state.floor || !state.running;
+  $('btnSpecDiff').disabled = !state.floor;
+  setSpecModeButtons();
+
   if (!state.floor) {
     out.appendChild(el('span', 'muted', 'لسه ما اتسجلتش أرضية.'));
   } else {
     const rows = [
       ['أرضية الضوضاء', state.floor.totalDb.toFixed(1) + ' dBFS'],
+      ['الطيف المخصوم', (state.floor.binCount || 0) + ' bin · حتى ' + MAX_HZ + ' Hz'],
       ['اتسجلت', new Date(state.floor.at).toLocaleString('ar-EG', { hour: '2-digit', minute: '2-digit', day: '2-digit', month: '2-digit' })],
       ['عدد القراءات', String(state.floor.n)],
     ];
@@ -458,9 +676,13 @@ function renderFloor() {
       btn.addEventListener('click', () => {
         state.floor = state.drift.fresh;
         state.drift = null;
+        state.window = [];
+        state.smooth = state.floor.binDb ? new Float32Array(state.floor.binDb.length) : null;
+        if (state.floor.binDb) state.specMode = 'diff';
         saveStore();
         renderFloor();
         renderLive(true);
+        drawSpectrum();
       });
       box.appendChild(btn);
       drift.appendChild(box);
@@ -486,7 +708,8 @@ async function onLog() {
     alertBox('bad', 'اكتب المسافة بالسنتيمتر الأول (مثال: 120).');
     return;
   }
-  const frames = await startCapture('level');
+  const cap = await startCapture('level');
+  const frames = cap.frames;
   const level = median(frames.map((f) => f.totalDb));
   if (!Number.isFinite(level)) {
     alertBox('bad', 'مفيش قراءات في التسجيل ده. حاول تاني.');
@@ -820,6 +1043,7 @@ function setShowMode(on) {
 
 function renderShow(live, idx, db) {
   $('showIndex').textContent = state.floor && Number.isFinite(db) ? idx.toFixed(0) : '0';
+  $('showLeak').textContent = state.leak ? String(state.leak.score) : '—';
   $('showFill').style.width = (state.floor ? idx : 0) + '%';
   $('showDb').textContent = Number.isFinite(db) ? db.toFixed(1) : '—';
   const host = $('showBands');
@@ -926,6 +1150,9 @@ function init() {
     if (state.running) stopAudio(); else startAudio();
   });
   $('btnFloor').addEventListener('click', onFloor);
+  $('btnClearFloor').addEventListener('click', onClearFloor);
+  $('btnSpecRaw').addEventListener('click', () => setSpecMode('raw'));
+  $('btnSpecDiff').addEventListener('click', () => setSpecMode('diff'));
   $('btnDrift').addEventListener('click', onDrift);
   $('btnLog').addEventListener('click', onLog);
   $('btnCsv').addEventListener('click', onCsv);

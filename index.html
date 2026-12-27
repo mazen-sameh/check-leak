@@ -53,6 +53,19 @@
     <p class="hint tiny">المؤشر نسبي: بيقول الإشارة أعلى من أرضية الضوضاء اللي سجلتها بكام dB. مش نسبة تسريب، ومش معايرة بالضغط ولا بالمسافة.</p>
   </section>
 
+  <section class="card leak">
+    <div class="leakHead">
+      <div class="leakValue"><span id="leakValue">—</span><span class="leakPct">%</span></div>
+      <div class="leakUnit">
+        <div class="label">احتمالية تسريب</div>
+        <div class="en">leak likelihood · estimate</div>
+      </div>
+    </div>
+    <div class="bar"><div class="barFill" id="leakFill"></div></div>
+    <div class="leakWhy" id="leakWhy"><span class="muted">محتاج ريست الأول.</span></div>
+    <p class="hint tiny"><b>تقدير من مايك الموبايل، مش قياس.</b> الرقم بيجمع 3 حاجات: قد إيه المستوى فوق الأرضية اللي سجلتها، ومكوّن ثابت في نطاق 100–2000 Hz، وقد إيه الفرق ده ثابت آخر ثانيتين بدل ما يكون بيعمل قفزات. مش ضمان إن فيه تسريب ولا إن مفيش — القرار النهائي للفني.</p>
+  </section>
+
   <section class="card">
     <h2>نطاقات التردد <span class="en">bands</span></h2>
     <div class="bands" id="bandsList"></div>
@@ -65,20 +78,30 @@
   </section>
 
   <section class="card">
-    <h2>الطيف <span class="en">spectrum</span></h2>
+    <div class="row between wrap gap">
+      <h2>الطيف <span class="en">spectrum</span></h2>
+      <div class="seg">
+        <button id="btnSpecRaw" class="btn small on" type="button">خام</button>
+        <button id="btnSpecDiff" class="btn small" type="button" disabled>بعد خصم الأرضية</button>
+      </div>
+    </div>
     <canvas id="specCanvas" class="spec" height="180"></canvas>
-    <p class="hint tiny">المحور الأفقي تردد حتى 2500 Hz، والرأسي مستوى كل تردد. النطاقات الخمسة مظللة، والخط الأحمر عند 50 Hz.</p>
+    <p class="hint tiny" id="specHint">المحور الأفقي تردد حتى 2500 Hz، والرأسي مستوى كل تردد. النطاقات الخمسة مظللة، والخط الأحمر عند 50 Hz.</p>
   </section>
 
-  <section class="card">
-    <h2>أرضية الضوضاء <span class="en">noise floor</span></h2>
+  <section class="card" id="baselineCard">
+    <div class="row between wrap gap">
+      <h2>ريست الضوضاء <span class="en">baseline</span></h2>
+      <span class="chip" id="floorChip">مفيش أرضية</span>
+    </div>
     <div class="row wrap gap">
-      <button id="btnFloor" class="btn" type="button" disabled>التقط الأرضية (3 ثوان)</button>
-      <button id="btnDrift" class="btn" type="button" disabled>افحص الانزياح (3 ثوان)</button>
+      <button id="btnFloor" class="btn primary" type="button" disabled>ريست — سجّل ضوضاء المكان (3 ثوان)</button>
+      <button id="btnClearFloor" class="btn small danger" type="button" disabled>مسح الأرضية</button>
+      <button id="btnDrift" class="btn small" type="button" disabled>افحص الانزياح (3 ثوان)</button>
     </div>
     <div class="kv" id="floorOut"><span class="muted">لسه ما اتسجلتش أرضية.</span></div>
     <div id="driftOut"></div>
-    <p class="hint tiny">سجّل الأرضية والحساس بعيد عن أي تسريب، في نفس المكان اللي هتقيس فيه. بعد كده أي رقم مقاس بالنسبة للأرضية دي.</p>
+    <p class="hint tiny">قف في مكان هادي والحساس بعيد عن أي تسريب، واضغط ريست. البرنامج بيسجل ضوضاء المكان 3 ثوان ويخصمها من الطيف ومن الأرقام، فالضوضاء الثابتة (مروحة، طلمبة، دوشة الشارع) بتنزل ناحية الصفر واللي بيتغيّر بس هو اللي بيبان. لو المكان اتغيّر أو الأرقام بقت غريبة: امسح الأرضية واعمل ريست تاني.</p>
   </section>
 
   <section class="card">
@@ -125,6 +148,7 @@
   <div class="showLabel">مؤشر نسبي · relative index</div>
   <div class="showBar"><div id="showFill"></div></div>
   <div class="showDb"><span id="showDb" dir="ltr">—</span> dBFS</div>
+  <div class="showLeak"><span id="showLeak" class="num">—</span><span class="lbl">% احتمالية تسريب · تقدير من المايك</span></div>
   <div class="showBands" id="showBands"></div>
   <button id="btnExitShow" class="showExit" type="button">خروج</button>
 </div>

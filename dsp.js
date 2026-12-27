@@ -350,3 +350,108 @@ export function fitPosition(points) {
 
   return { n: clean.length, primary, v, quad, ci, caveats, points: clean };
 }
+
+// ---------------------------------------------------------------- baseline subtraction
+// The reset (ريست) records the room's noise floor bin by bin, not just as one number,
+// so the live spectrum can be subtracted from it. Constant background (fan, pump,
+// street rumble, mains hum) then collapses toward zero and only what changed shows.
+
+// Median of every FFT bin across the frames captured during a reset. Median, not mean,
+// so one knock or a passing car in the 3-second window does not move the baseline.
+export function binFloorFromFrames(frames, binCount) {
+  const n = frames.length;
+  if (!n || !binCount) return null;
+  const out = new Float32Array(binCount);
+  const col = new Array(n);
+  for (let k = 0; k < binCount; k++) {
+    for (let i = 0; i < n; i++) col[i] = frames[i][k];
+    out[k] = median(col);
+  }
+  return out;
+}
+
+// Live minus baseline, bin by bin, in dB. Used to draw the subtracted spectrum.
+export function residualBinsDb(liveDb, baseBins) {
+  const n = Math.min(liveDb.length, baseBins.length);
+  const out = new Float32Array(n);
+  for (let k = 0; k < n; k++) {
+    const l = liveDb[k];
+    const b = baseBins[k];
+    out[k] = Number.isFinite(l) && Number.isFinite(b) ? l - b : 0;
+  }
+  return out;
+}
+
+// How far a band sits above the same band in the baseline, in dB. This is the log ratio
+// of the two band powers, so +3 dB means twice the power, 0 dB means the band is exactly
+// as it was at reset, and a negative number means it is quieter than the baseline.
+export function bandExcessDb(liveDb, baseBins, sampleRate, fftSize, lo, hi) {
+  const live = bandPowerDb(liveDb, sampleRate, fftSize, lo, hi);
+  const base = bandPowerDb(baseBins, sampleRate, fftSize, lo, hi);
+  if (!Number.isFinite(live) || !Number.isFinite(base)) return NaN;
+  return live - base;
+}
+
+export function stdDev(values) {
+  const a = values.filter((v) => Number.isFinite(v));
+  if (a.length < 2) return NaN;
+  const m = a.reduce((x, y) => x + y, 0) / a.length;
+  const v = a.reduce((s, x) => s + (x - m) * (x - m), 0) / (a.length - 1);
+  return Math.sqrt(v);
+}
+
+// ---------------------------------------------------------------- leak likelihood
+// A 0-100 estimate, not a measurement. Three signals, weighted:
+//   level     how far the residual power sits above the stored baseline (0.45)
+//   band      a steady excess spread across 100-2000 Hz, not one stray bin (0.35)
+//   stability how steady that excess is over the last couple of seconds (halves it at worst)
+// The whole thing is gated by the level: at or below the baseline it reads 0 however
+// steady the signal is. Mains hum that towers over the bands is discounted, because a
+// 50 Hz spike is the electrical supply, not a leak.
+export const LEAK_LEVEL_FULL_DB = 20;   // residual 20 dB above baseline = full level score
+export const LEAK_BAND_FULL_DB = 12;    // median band residual 12 dB = full band score
+export const LEAK_BAND_MIN_DB = 3;      // a band under 3 dB above baseline does not count
+export const LEAK_GATE_DB = 3;          // under 3 dB above baseline the score fades to 0
+export const LEAK_STABLE_SD_DB = 5;     // residual wobbling by 5 dB over the window = 0 stability
+export const LEAK_HUM_MARGIN_DB = 8;    // mains this far above the bands counts as hum
+export const LEAK_WINDOW_MS = 2000;     // the stability window
+
+const clamp01 = (v) => (Number.isFinite(v) ? Math.max(0, Math.min(1, v)) : 0);
+
+export function leakLikelihood({ levelDb, bandDb = [], mainsDb = NaN, sdDb = NaN, frames = 0 } = {}) {
+  const above = Number.isFinite(levelDb) ? levelDb : -Infinity;
+
+  const sLevel = above > 0 ? Math.pow(clamp01(above / LEAK_LEVEL_FULL_DB), 0.8) : 0;
+
+  const bands = bandDb.filter((v) => Number.isFinite(v));
+  const medBand = bands.length ? median(bands) : NaN;
+  let sBand = Number.isFinite(medBand)
+    ? clamp01((medBand - LEAK_BAND_MIN_DB) / (LEAK_BAND_FULL_DB - LEAK_BAND_MIN_DB))
+    : 0;
+
+  let hum = false;
+  if (Number.isFinite(mainsDb) && Number.isFinite(medBand) && mainsDb - medBand > LEAK_HUM_MARGIN_DB) {
+    hum = true;
+    sBand *= 0.5;
+  }
+
+  const sd = Number.isFinite(sdDb) ? sdDb : LEAK_STABLE_SD_DB;
+  const sStable = frames >= 5 ? clamp01(1 - sd / LEAK_STABLE_SD_DB) : 0;
+
+  const gate = Number.isFinite(above) ? clamp01(above / LEAK_GATE_DB) : 0;
+  const core = clamp01((0.45 * sLevel + 0.35 * sBand) / 0.8);
+  const score = Math.round(100 * clamp01(gate * core * (0.5 + 0.5 * sStable)));
+
+  return {
+    score: Math.max(0, Math.min(100, score)),
+    level: sLevel,
+    band: sBand,
+    stability: sStable,
+    gate,
+    aboveDb: Number.isFinite(above) ? above : NaN,
+    medBandDb: Number.isFinite(medBand) ? medBand : NaN,
+    sdDb: Number.isFinite(sd) ? sd : NaN,
+    frames,
+    hum,
+  };
+}
