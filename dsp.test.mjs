@@ -293,16 +293,25 @@ check('bin-by-bin subtraction of equal spectra is zero', '0 dB everywhere', `${r
 const quietLike = leakLikelihood({ levelDb: -8, bandDb: [-8, -8, -8, -8, -8], mainsDb: -8, sdDb: 1.0, frames: 40 });
 check('a level below the baseline scores 0', '0', String(quietLike.score), quietLike.score === 0);
 
-const steady = leakLikelihood({ levelDb: 18, bandDb: [14, 12, 11, 10, 9], mainsDb: 10, sdDb: 1.2, frames: 40 });
-check('a steady excess across 100-2000 Hz scores high', '> 60', String(steady.score), steady.score > 60);
+const steady = leakLikelihood({ levelDb: 18, hfDb: 16, mainsDb: 4, sdDb: 1.2, frames: 40 });
+check('a steady excess up in 400-2000 Hz scores high', '> 80', String(steady.score), steady.score > 80);
 
-const spiky = leakLikelihood({ levelDb: 18, bandDb: [14, 12, 11, 10, 9], mainsDb: 10, sdDb: 9, frames: 40 });
+const spiky = leakLikelihood({ levelDb: 18, hfDb: 16, mainsDb: 4, sdDb: 9, frames: 40 });
 check('the same excess arriving in spikes scores lower', 'spiky < steady', `${spiky.score} vs ${steady.score}`, spiky.score < steady.score);
 
-const hum = leakLikelihood({ levelDb: 4, bandDb: [1, 1, 1, 1, 1], mainsDb: 22, sdDb: 1.2, frames: 40 });
+const rumbleLevel = leakLikelihood({ levelDb: 16, hfDb: 1, mainsDb: 2, sdDb: 1.0, frames: 40 });
+const sameLevelWithHf = leakLikelihood({ levelDb: 16, hfDb: 16, mainsDb: 2, sdDb: 1.0, frames: 40 });
+check(
+  'the same level without a high-band component scores about half as much',
+  'rumble < half of the leak-like case',
+  `${rumbleLevel.score} vs ${sameLevelWithHf.score}`,
+  rumbleLevel.score < sameLevelWithHf.score * 0.55,
+);
+
+const hum = leakLikelihood({ levelDb: 4, hfDb: 1, mainsDb: 22, sdDb: 1.2, frames: 40 });
 check('mains hum alone is not read as a leak', 'hum flagged and score < 40', `hum:${hum.hum} score:${hum.score}`, hum.hum === true && hum.score < 40);
 
-const early = leakLikelihood({ levelDb: 18, bandDb: [14, 12, 11, 10, 9], mainsDb: 10, sdDb: NaN, frames: 0 });
+const early = leakLikelihood({ levelDb: 18, hfDb: 16, mainsDb: 4, sdDb: NaN, frames: 0 });
 check('before two seconds of frames the stability part is zero', 'stability 0, score below the steady case', `${early.score} vs ${steady.score}`, early.stability === 0 && early.score < steady.score);
 
 check('stdDev of a constant is 0', '0', String(stdDev([3, 3, 3, 3])), stdDev([3, 3, 3, 3]) === 0);

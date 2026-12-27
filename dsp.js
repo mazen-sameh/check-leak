@@ -402,54 +402,55 @@ export function stdDev(values) {
 
 // ---------------------------------------------------------------- leak likelihood
 // A 0-100 estimate, not a measurement. Three signals, weighted:
-//   level     how far the residual power sits above the stored baseline (0.45)
-//   band      a steady excess spread across 100-2000 Hz, not one stray bin (0.35)
+//   level     how far the 100-2000 Hz band sits above the stored baseline (0.45)
+//   hf        how far the upper part of that band, 400-2000 Hz, sits above it (0.35):
+//             a leak's hiss reaches up here, while footsteps, a door or a pump mostly
+//             do not, so this is what separates a leak-like signal from low rumble
 //   stability how steady that excess is over the last couple of seconds (halves it at worst)
 // The whole thing is gated by the level: at or below the baseline it reads 0 however
-// steady the signal is. Mains hum that towers over the bands is discounted, because a
-// 50 Hz spike is the electrical supply, not a leak.
-export const LEAK_LEVEL_FULL_DB = 20;   // residual 20 dB above baseline = full level score
-export const LEAK_BAND_FULL_DB = 12;    // median band residual 12 dB = full band score
-export const LEAK_BAND_MIN_DB = 3;      // a band under 3 dB above baseline does not count
+// steady the signal is. Mains hum that towers over the high band is discounted, because
+// a 50 Hz spike is the electrical supply, not a leak.
+export const LEAK_LEVEL_FULL_DB = 20;   // 20 dB above baseline = full level score
+export const LEAK_HF_FULL_DB = 12;      // 12 dB above baseline in 400-2000 Hz = full high-band score
+export const LEAK_HF_MIN_DB = 3;        // under 3 dB up there it does not count
 export const LEAK_GATE_DB = 3;          // under 3 dB above baseline the score fades to 0
-export const LEAK_STABLE_SD_DB = 5;     // residual wobbling by 5 dB over the window = 0 stability
-export const LEAK_HUM_MARGIN_DB = 8;    // mains this far above the bands counts as hum
+export const LEAK_STABLE_SD_DB = 5;     // excess wobbling by 5 dB over the window = 0 stability
+export const LEAK_HUM_MARGIN_DB = 8;    // mains this far above the high band counts as hum
 export const LEAK_WINDOW_MS = 2000;     // the stability window
+export const HF_BAND = { lo: 400, hi: 2000 };
 
 const clamp01 = (v) => (Number.isFinite(v) ? Math.max(0, Math.min(1, v)) : 0);
 
-export function leakLikelihood({ levelDb, bandDb = [], mainsDb = NaN, sdDb = NaN, frames = 0 } = {}) {
+export function leakLikelihood({ levelDb, hfDb = NaN, mainsDb = NaN, sdDb = NaN, frames = 0 } = {}) {
   const above = Number.isFinite(levelDb) ? levelDb : -Infinity;
 
   const sLevel = above > 0 ? Math.pow(clamp01(above / LEAK_LEVEL_FULL_DB), 0.8) : 0;
 
-  const bands = bandDb.filter((v) => Number.isFinite(v));
-  const medBand = bands.length ? median(bands) : NaN;
-  let sBand = Number.isFinite(medBand)
-    ? clamp01((medBand - LEAK_BAND_MIN_DB) / (LEAK_BAND_FULL_DB - LEAK_BAND_MIN_DB))
+  let sHf = Number.isFinite(hfDb)
+    ? clamp01((hfDb - LEAK_HF_MIN_DB) / (LEAK_HF_FULL_DB - LEAK_HF_MIN_DB))
     : 0;
 
   let hum = false;
-  if (Number.isFinite(mainsDb) && Number.isFinite(medBand) && mainsDb - medBand > LEAK_HUM_MARGIN_DB) {
+  if (Number.isFinite(mainsDb) && Number.isFinite(hfDb) && mainsDb - hfDb > LEAK_HUM_MARGIN_DB) {
     hum = true;
-    sBand *= 0.5;
+    sHf *= 0.5;
   }
 
   const sd = Number.isFinite(sdDb) ? sdDb : LEAK_STABLE_SD_DB;
   const sStable = frames >= 5 ? clamp01(1 - sd / LEAK_STABLE_SD_DB) : 0;
 
   const gate = Number.isFinite(above) ? clamp01(above / LEAK_GATE_DB) : 0;
-  const core = clamp01((0.45 * sLevel + 0.35 * sBand) / 0.8);
+  const core = clamp01((0.45 * sLevel + 0.35 * sHf) / 0.8);
   const score = Math.round(100 * clamp01(gate * core * (0.5 + 0.5 * sStable)));
 
   return {
     score: Math.max(0, Math.min(100, score)),
     level: sLevel,
-    band: sBand,
+    hf: sHf,
     stability: sStable,
     gate,
     aboveDb: Number.isFinite(above) ? above : NaN,
-    medBandDb: Number.isFinite(medBand) ? medBand : NaN,
+    hfDb: Number.isFinite(hfDb) ? hfDb : NaN,
     sdDb: Number.isFinite(sd) ? sd : NaN,
     frames,
     hum,

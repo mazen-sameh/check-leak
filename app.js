@@ -6,7 +6,7 @@ import {
   BANDS, TOTAL_BAND, MAINS_BAND, INDEX_FULL_SCALE_DB, DRIFT_WARN_DB,
   bandsSnapshot, floorFromFrames, driftDelta, indexFromDbAbove, median, fitPosition,
   binFloorFromFrames, residualBinsDb, bandExcessDb, stdDev, leakLikelihood,
-  LEAK_WINDOW_MS, LEAK_STABLE_SD_DB, LEAK_BAND_MIN_DB,
+  LEAK_WINDOW_MS, LEAK_STABLE_SD_DB, LEAK_HF_MIN_DB, HF_BAND,
 } from './dsp.js';
 
 const $ = (id) => document.getElementById(id);
@@ -245,8 +245,8 @@ function loop() {
     state.window.push({
       t: now,
       total: bandExcessDb(state.freqDb, base, state.sampleRate, state.fftSize, TOTAL_BAND.lo, TOTAL_BAND.hi),
+      hf: bandExcessDb(state.freqDb, base, state.sampleRate, state.fftSize, HF_BAND.lo, HF_BAND.hi),
       mains: bandExcessDb(state.freqDb, base, state.sampleRate, state.fftSize, MAINS_BAND.lo, MAINS_BAND.hi),
-      bands: BANDS.map((b) => bandExcessDb(state.freqDb, base, state.sampleRate, state.fftSize, b.lo, b.hi)),
     });
     while (state.window.length && now - state.window[0].t > LEAK_WINDOW_MS) state.window.shift();
   } else if (state.window.length) {
@@ -314,10 +314,10 @@ function renderLeak() {
   const win = state.window;
   const totals = win.map((f) => f.total);
   const levelDb = median(totals);
-  const bandDb = BANDS.map((_, i) => median(win.map((f) => f.bands[i])));
+  const hfDb = median(win.map((f) => f.hf));
   const mainsDb = median(win.map((f) => f.mains));
   const sdDb = stdDev(totals.filter((v) => Number.isFinite(v)));
-  const res = leakLikelihood({ levelDb, bandDb, mainsDb, sdDb, frames: win.length });
+  const res = leakLikelihood({ levelDb, hfDb, mainsDb, sdDb, frames: win.length });
   state.leak = res;
 
   valueEl.textContent = String(res.score);
@@ -338,9 +338,9 @@ function renderLeak() {
     Number.isFinite(res.aboveDb) ? (res.aboveDb >= 0 ? '+' : '') + res.aboveDb.toFixed(1) + ' dB' : '—',
   );
   line(
-    'مكوّن 100–2000 Hz',
-    Number.isFinite(res.medBandDb)
-      ? (res.medBandDb >= 0 ? '+' : '') + res.medBandDb.toFixed(1) + ' dB فوق الأرضية'
+    'مكوّن 400–2000 Hz',
+    Number.isFinite(res.hfDb)
+      ? (res.hfDb >= 0 ? '+' : '') + res.hfDb.toFixed(1) + ' dB فوق الأرضية'
       : 'مفيش فرق واضح',
   );
   line(
@@ -350,7 +350,7 @@ function renderLeak() {
       : '±' + res.sdDb.toFixed(1) + ' dB — ' + (res.sdDb <= LEAK_STABLE_SD_DB ? 'مستقر' : 'متقطع'),
   );
   if (res.hum) {
-    host.appendChild(el('div', 'leakNote', 'أغلب اللي طالع عند 50 Hz (ضجيج كهرباء الشبكة) مش في النطاقات — فالنسبة اتخفّضت.'));
+    host.appendChild(el('div', 'leakNote', 'أغلب اللي طالع عند 50 Hz (ضجيج كهرباء الشبكة) مش في النطاق العالي — فالنسبة اتخفّضت.'));
   }
 }
 

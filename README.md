@@ -27,9 +27,10 @@ It replaces an APK that turned out to be only a browser wrapper with no signal p
   kept in local storage, the card says plainly whether one is set and when it was taken, and
   *مسح الأرضية* clears it to start again.
 - **Leak likelihood (0–100), an estimate.** Built from three signals: how far the 100–2000 Hz band
-  power sits above the stored baseline (weight 0.45), a steady excess spread across that band rather
-  than one stray bin (0.35), and how steady the excess is over the last two seconds instead of
-  spiking (halves the score at worst). Below the baseline it reads 0 however steady the signal is,
+  power sits above the stored baseline (weight 0.45), how far the upper part of that band, 400–2000
+  Hz, sits above it (0.35) — a leak's hiss reaches up there while footsteps, a door or a pump mostly
+  do not — and how steady the excess is over the last two seconds instead of spiking (halves the
+  score at worst). Below the baseline it reads 0 however steady the signal is,
   and mains hum that towers over the bands is discounted. The number is labelled on screen as an
   estimate from the phone microphone, never a measurement, and its three parts are shown under it so
   the number can be argued with.
