@@ -461,7 +461,9 @@ function drawSpectrum() {
     g.setLineDash([]);
     g.fillStyle = 'rgba(143,166,196,0.85)';
     g.fillText('0 dB = baseline', 4, Math.min(h - 4, y(0) + 12));
-    g.fillText('+' + dbTop + ' dB', 4, 12);
+    g.textAlign = 'right'; // the 50 Hz marker label owns the left corner
+    g.fillText('+' + dbTop + ' dB', w - 4, 12);
+    g.textAlign = 'left';
   }
 
   if (!state.live || !state.freqDb) {
